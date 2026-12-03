@@ -1,6 +1,6 @@
 # Wireshark Filter Reference Plugin
 
-A Wireshark Lua plugin that adds a categorised, searchable filter reference directly into the Tools menu — so you can find and apply the right display filter in seconds, without memorising syntax.
+A Wireshark Lua plugin that adds a categorised and searchable filter reference directly into the Tools menu — so you can find and apply the right display filter in seconds, without memorising syntax.
 
 ---
 
@@ -43,7 +43,11 @@ Tools
 ## Features
 
 ### Categorised menu dropdown
-70+ filters organised into 14 protocol categories. Click any entry to apply it immediately. Capture filters show a warning dialog (since they must be set before a capture starts) instead of silently applying.
+93 filters organised into 13 categories. Click any entry to apply it immediately. Capture filters show a warning dialog (since they must be set before a capture starts) instead of silently applying.
+
+### Searchable filter reference
+
+Use **Tools → Filter Reference → — Tools — → Search filters** to search filter names, categories, syntax, and descriptions. Search results can be applied directly, and capture filters still show a warning before use.
 
 ### Guided troubleshooting
 Six step-by-step walkthroughs for common problems:
@@ -85,7 +89,7 @@ The last 10 filters you applied in the current session, with one-click re-apply 
 |---|---|
 | **IP** | Address matching, TTL, IPv4/IPv6, capture filters |
 | **TCP** | Flags (SYN, RST, FIN, ACK), retransmissions, zero window, lost segments, stream follow |
-| **UDP** | DNS, DHCP, NTP, mDNS, SNMP, large packets, bad checksums |
+| **UDP** | DNS, DHCP, NTP, mDNS, SNMP, large packets, checksum status |
 | **HTTP** | GET/POST, status codes (200, 3xx, 4xx/5xx), hostname filter, cleartext credentials |
 | **DNS** | Queries, responses, NXDOMAIN, record types (A, AAAA, MX, TXT), errors |
 | **TLS** | Handshake types, certificates, alerts, SNI hostname filter |
@@ -99,9 +103,19 @@ The last 10 filters you applied in the current session, with one-click re-apply 
 
 ---
 
+## Validation
+
+Run the project checks with:
+
+```bash
+python3 tests/check_filters.py
+```
+
+If `tshark` is installed, the check also verifies that referenced display-filter fields exist in the installed Wireshark version. Use `--require-tshark` in CI when the target environment must have Wireshark available.
+
 ## Requirements
 
-- Wireshark **3.0 or later** with Lua scripting enabled
+- Wireshark **3.0 or later** (the filter catalog is checked against the installed version when `tshark` is available) with Lua scripting enabled
 - No external dependencies — pure Lua, uses only Wireshark's built-in API
 
 ---
@@ -110,9 +124,15 @@ The last 10 filters you applied in the current session, with one-click re-apply 
 
 | Platform | Supported |
 |---|---|
-| Windows | Yes |
-| macOS | Yes |
-| Linux | Yes |
+| Windows |
+| macOS |
+| Linux |
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
 
 ---
 
