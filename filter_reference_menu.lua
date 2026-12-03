@@ -1,8 +1,8 @@
 -- ============================================================
 -- Wireshark Filter Reference Plugin  —  Menu Edition
--- Version: 3.0
+-- Version: 2.0
 --
--- What's new in v3.0:
+-- What's new in v2.0:
 --   * Every filter is now a nested menu entry under Tools,
 --     giving you a true categorised dropdown:
 --       Tools > Filter Reference > TCP > SYN — connection start
@@ -172,10 +172,10 @@ local filters = {
     type="display",
     desc="UDP packets with payloads over 1000 bytes — useful for spotting large transfers or fragmentation issues." },
 
-  { cat="UDP", code="udp.checksum_bad == 1",
-    name="Bad UDP checksum",
+  { cat="UDP", code="udp.checksum.status != 0",
+    name="UDP checksum problems",
     type="display",
-    desc="UDP packets with a failed checksum — may indicate data corruption or NIC checksum offloading issues." },
+    desc="UDP packets with a non-zero checksum status — inspect the checksum status and consider NIC checksum offloading before diagnosing corruption." },
 
   -- ── HTTP ──────────────────────────────────────────────────
   { cat="HTTP", code="http",
@@ -613,7 +613,7 @@ local token_explanations = {
   ["udp"]                                   = "UDP protocol",
   ["udp.port"]                              = "UDP port (source or destination)",
   ["udp.length"]                            = "UDP datagram length in bytes",
-  ["udp.checksum_bad"]                      = "bad UDP checksum (possible corruption)",
+  ["udp.checksum.status"]                  = "UDP checksum status (non-zero can indicate a checksum problem)",
   ["http"]                                  = "HTTP protocol (unencrypted web traffic)",
   ["http.request.method"]                   = "HTTP request method (GET, POST, etc.)",
   ["http.response.code"]                    = "HTTP response status code (200, 404, 500, etc.)",
@@ -680,10 +680,47 @@ local function add_to_history(code)
   if #filter_history > 10 then table.remove(filter_history) end
 end
 
+local function report_error(title, message)
+  if gui_message then
+    pcall(gui_message, message, title)
+  elseif TextWindow and gui_enabled and gui_enabled() then
+    local win = TextWindow.new(title)
+    win:set(message)
+  end
+end
+
 local function apply_display_filter(code)
+  if not gui_enabled or not gui_enabled() then
+    return false
+  end
+
+  local ok, err = pcall(function()
+    set_filter(code)
+    apply_filter()
+  end)
+  if not ok then
+    report_error("Filter Reference — filter error", "Could not apply this display filter:\n\n" .. tostring(err) .. "\n\nFilter: " .. code)
+    return false
+  end
+
   add_to_history(code)
-  set_filter(code)
-  apply_filter()
+  return true
+end
+
+local function clear_display_filter()
+  if not gui_enabled or not gui_enabled() then
+    return false
+  end
+
+  local ok, err = pcall(function()
+    set_filter("")
+    apply_filter()
+  end)
+  if not ok then
+    report_error("Filter Reference — filter error", "Could not clear the display filter:\n\n" .. tostring(err))
+    return false
+  end
+  return true
 end
 
 local function show_capture_warning(name, code)
@@ -824,7 +861,7 @@ local function open_scenarios()
   end)
 
   win:add_button("Clear filter", function()
-    set_filter("") ; apply_filter()
+    clear_display_filter()
   end)
 
   render_menu()
@@ -838,54 +875,49 @@ end
 local function open_explainer()
   local win        = TextWindow.new("Wireshark — Explain this filter")
   local last_input = ""
+  local showing_result = false
 
-  local function render(explanation)
-    local lines = {}
-    lines[#lines+1] = "========================================================"
-    lines[#lines+1] = "  FILTER EXPLAINER"
-    lines[#lines+1] = "  Paste any Wireshark display filter to get a"
-    lines[#lines+1] = "  plain-English breakdown of what it does."
-    lines[#lines+1] = "========================================================"
-    lines[#lines+1] = ""
-    if explanation then
-      lines[#lines+1] = explanation
-    else
-      lines[#lines+1] = "  Click  'Enter filter...'  to paste or type a filter."
-      lines[#lines+1] = ""
-      lines[#lines+1] = "  Examples to try:"
-      lines[#lines+1] = "    tcp.flags.syn == 1 && ip.src == 192.168.1.5"
-      lines[#lines+1] = "    http.response.code >= 400"
-      lines[#lines+1] = "    !(arp or icmp or dns)"
-      lines[#lines+1] = "    dns.flags.rcode == 3"
-    end
-    lines[#lines+1] = ""
-    lines[#lines+1] = "========================================================"
-    win:set(table.concat(lines, "\n"))
+  local function show_input(value)
+    showing_result = false
+    win:set(value or "")
+    win:set_editable(true)
   end
 
-  win:add_button("Enter filter...", function()
-    local input = gui_edit_dialog and
-                  gui_edit_dialog("Explain this filter",
-                    "Paste or type a Wireshark display filter:", last_input)
-    if input ~= nil then
-      last_input = input
-      render(explain_filter(input))
+  local function show_result(explanation)
+    showing_result = true
+    win:set(explanation)
+    win:set_editable(false)
+  end
+
+  win:add_button("Analyze filter text", function()
+    local input = win:get_text() or ""
+    input = input:gsub("^%s+", ""):gsub("%s+$", "")
+    if input == "" then
+      report_error("Wireshark — Explain this filter", "Enter a display filter in the text window first.")
+      return
     end
+    last_input = input
+    show_result(explain_filter(input))
   end)
 
-  win:add_button("Also apply it", function()
-    if last_input and last_input ~= "" then
+  win:add_button("Edit filter", function()
+    show_input(last_input)
+  end)
+
+  win:add_button("Apply filter", function()
+    if last_input ~= "" then
       apply_display_filter(last_input)
     end
   end)
 
   win:add_button("Clear", function()
     last_input = ""
-    render(nil)
+    show_input("")
   end)
 
-  render(nil)
+  show_input("")
 end
+
 
 
 -- ============================================================
@@ -935,14 +967,83 @@ end
 
 
 -- ============================================================
--- SECTION 8 — REGISTER ALL MENU ENTRIES
+-- SECTION 8 — SEARCH WINDOW
+-- ============================================================
+
+local function open_search()
+  local win = TextWindow.new("Wireshark — Filter Reference Search")
+  local results = {}
+  local editing = true
+
+  local function render_results(query)
+    results = {}
+    local q = query:lower()
+    local lines = {
+      "FILTER REFERENCE SEARCH",
+      "Query: " .. query,
+      "",
+    }
+
+    for _, f in ipairs(filters) do
+      local haystack = (f.cat .. " " .. f.name .. " " .. f.code .. " " .. f.desc):lower()
+      if q == "" or haystack:find(q, 1, true) then
+        results[#results + 1] = f
+        lines[#lines + 1] = string.format("[%d] %s / %s", #results, f.cat, f.name)
+        lines[#lines + 1] = "    " .. f.code
+        lines[#lines + 1] = "    " .. f.desc
+        lines[#lines + 1] = ""
+      end
+    end
+
+    if #results == 0 then
+      lines[#lines + 1] = "No matching filters. Try a protocol, field, or keyword."
+    else
+      lines[#lines + 1] = string.format("%d matching filter(s). Use Apply 1-10 below.", #results)
+    end
+    win:set(table.concat(lines, "\n"))
+    win:set_editable(false)
+    editing = false
+  end
+
+  win:add_button("Search text", function()
+    local query = win:get_text() or ""
+    query = query:gsub("^%s+", ""):gsub("%s+$", "")
+    render_results(query)
+  end)
+
+  win:add_button("New search", function()
+    win:set("")
+    win:set_editable(true)
+    editing = true
+  end)
+
+  for n = 1, 10 do
+    local idx = n
+    win:add_button(string.format("Apply %d", idx), function()
+      local f = results[idx]
+      if not f then return end
+      if f.type == "capture" then
+        show_capture_warning(f.name, f.code)
+      else
+        apply_display_filter(f.code)
+      end
+    end)
+  end
+
+  win:set("")
+  win:set_editable(true)
+end
+
+
+-- ============================================================
+-- SECTION 9 — REGISTER ALL MENU ENTRIES
 --
 -- Structure:
 --   Tools
 --    └── Filter Reference
---         ├── 🔍 Guided troubleshooting (I want to...)
---         ├── 💬 Explain this filter
---         ├── 📋 Filter history
+--         ├── Search filters
+--         ├── Guided troubleshooting (I want to...)
+--         ├── Explain this filter
 --         ├── ── (separator via naming convention) ──
 --         ├── IP
 --         │    ├── Match any IP address
@@ -952,27 +1053,30 @@ end
 --         └── ...
 -- ============================================================
 
--- Utility tools at the top
-register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\x80\x94/Guided troubleshooting (I want to...)", open_scenarios,  MENU_TOOLS_UNSORTED)
-register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\x80\x94/Explain this filter",                  open_explainer,  MENU_TOOLS_UNSORTED)
-register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\x80\x94/Filter history",                       open_history,    MENU_TOOLS_UNSORTED)
+-- Menu registration requires Wireshark's GUI. Keeping this guarded also
+-- allows the file to be discovered by command-line tooling without errors.
+if gui_enabled and gui_enabled() then
+  register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\80\x94/Search filters",                 open_search,    MENU_TOOLS_UNSORTED)
+  register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\80\x94/Guided troubleshooting (I want to...)", open_scenarios, MENU_TOOLS_UNSORTED)
+  register_menu("Filter Reference/\xE2\x80\x94 Tools \xE2\80\x94/Explain this filter",            open_explainer,  MENU_TOOLS_UNSORTED)
+  register_menu("Filter Reference/\xE2\80\x94 Tools \xE2\80\x94/Filter history",                 open_history,    MENU_TOOLS_UNSORTED)
 
--- One menu entry per filter, nested under its category
-for _, f in ipairs(filters) do
-  local entry_name = f.name
-  -- Mark capture filters so users know before clicking
-  if f.type == "capture" then
-    entry_name = entry_name .. "  [CAPTURE]"
-  end
-
-  local menu_path = string.format("Filter Reference/%s/%s", f.cat, entry_name)
-  local filter    = f   -- capture loop variable for closure
-
-  register_menu(menu_path, function()
-    if filter.type == "capture" then
-      show_capture_warning(filter.name, filter.code)
-    else
-      apply_display_filter(filter.code)
+  -- One menu entry per filter, nested under its category.
+  for _, f in ipairs(filters) do
+    local entry_name = f.name
+    if f.type == "capture" then
+      entry_name = entry_name .. "  [CAPTURE]"
     end
-  end, MENU_TOOLS_UNSORTED)
+
+    local menu_path = string.format("Filter Reference/%s/%s", f.cat, entry_name)
+    local filter    = f
+
+    register_menu(menu_path, function()
+      if filter.type == "capture" then
+        show_capture_warning(filter.name, filter.code)
+      else
+        apply_display_filter(filter.code)
+      end
+    end, MENU_TOOLS_UNSORTED)
+  end
 end
